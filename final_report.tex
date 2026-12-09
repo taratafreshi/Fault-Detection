@@ -1,0 +1,165 @@
+\documentclass{article} % For LaTeX2e
+\usepackage{iclr2019_conference,times}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{xurl}      % lets long links (the Drive folder) wrap instead of running into the margin
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage[font=small,skip=3pt]{caption}
+
+\title{Detecting and Classifying Power System Faults with a 1-D CNN: Final Report}
+\author{Tara Tafreshi \\ Student \# 100893154}
+\iclrfinalcopy
+
+% float placement and spacing (keeps the main text within 4 pages)
+\renewcommand{\topfraction}{0.9}
+\renewcommand{\bottomfraction}{0.8}
+\renewcommand{\textfraction}{0.07}
+\renewcommand{\floatpagefraction}{0.85}
+\setcounter{topnumber}{4}
+\setcounter{bottomnumber}{3}
+\setcounter{totalnumber}{6}
+\setlength{\textfloatsep}{6pt}
+\setlength{\floatsep}{5pt}
+\setlength{\intextsep}{5pt}
+\newcommand{\sect}[1]{\vspace{-0.36cm}\section{#1}\vspace{-0.26cm}}
+
+\begin{document}
+\maketitle
+\vspace{-0.8cm}
+
+% =====================================================================
+\sect{Introduction}
+When a fault occurs on a distribution line, protective relays must detect it and identify the faulted phases so the right breakers trip. Fixed current thresholds work well for low-resistance faults but miss high-impedance faults (HIFs), such as a conductor lying on dry ground, which draw currents close to normal load current \citep{aljohani2020}. An undetected HIF leaves a live conductor on the ground that can electrocute someone or start a wildfire, and inverter-based resources make the problem worse because they limit their fault current \citep{nagpal_ibr, li2025gfm}. \textbf{Goal:} given one cycle (16.7~ms) of the three phase voltages and currents measured at the substation, output \emph{normal operation} or one of ten fault types (Figure~\ref{fig:overview}), including for the high-resistance and arcing faults that a relay misses. Deep learning is needed because a high-resistance fault changes the shape, phase and balance of all six waveforms at once in small ways that no single threshold captures. A 1-D CNN can learn these patterns directly from the raw samples, and simulation provides thousands of labeled examples.
+
+\begin{figure}[h!]
+  \centering
+  \includegraphics[width=0.44\linewidth]{figures/illustration.png}
+  \caption{Overview. Simulated faults are cut into one-cycle windows and classified by a 1-D CNN; a rule-based relay (used currently) is the baseline and an MLP is a second comparison.}
+  \label{fig:overview}
+\end{figure}
+
+% =====================================================================
+\sect{Background and Related Work}
+\textbf{Conventional HIF detection.} Commercial relays add dedicated HIF elements. For example, SEL's Arc Sense Technology tracks small changes in feeder current over many cycles with trending and memory-based logic validated on staged faults \citep{hou2006}.
+\textbf{Arcing faults.} \citet{emanuel1990} staged arcing HIFs on sandy soil on a 15~kV feeder; the two-diode arc model attributed to that work is still the usual way to simulate HIFs, and I use it for one test set.
+\textbf{Machine learning.} \citet{rai2021cnn} trained a CNN on raw three-phase voltage and current samples to classify fault types in a distribution network with distributed generators, reporting over 99.9\% accuracy on simulated faults. \citet{fan2019cnn} trained a CNN to separate two-diode-model HIFs from normal transients (99.5\% against 91.1\% for an MLP) and fine-tuned it for a second feeder by transfer learning, which is the most relevant to my project. \citet{rai2021cae} note that supervised detectors fail on scenarios absent from their training data and use an unsupervised convolutional autoencoder instead. \citet{vehif} released recordings of staged vegetation HIFs.
+\textbf{My contribution.} Unlike HIF detectors that only output fault or no fault, I classify all ten fault types. I use the relay logic that the model would replace as a baseline, and I train only on resistive faults, so a different feeder and arcing faults test the model without any retraining.
+
+% =====================================================================
+\sect{Data Processing}\label{sec:data}
+\textbf{Source.} All data is simulated in MATLAB/Simulink R2024b (Specialized Power Systems \citep{mathworks_sps}); the model and scripts are in the project repository.\footnote{Code: \url{https://drive.google.com/drive/folders/1KfynqaP8o46qgtqe6R9OXH5kSMSH3SqF?usp=sharing} and \url{https://github.com/taratafreshi/Fault-Detection}} \texttt{build\_feeder.m} builds a 27.6~kV, 60~Hz radial feeder: a grounded source, a 20~km line made of two PI sections (typical overhead values: $R_1{=}0.19~\Omega$/km, $L_1{=}1.03$~mH/km, $C_1{=}12$~nF/km), a 5~MW, 1.5~Mvar load, and a Three-Phase Fault block at the junction of the two sections. A V-I measurement at the sending end (the relay location) records $V_{a,b,c}$ and $I_{a,b,c}$ at 20~kHz.
+\textbf{Generation.} \texttt{fault\_data\_gen.m} (seeded) runs 300 simulations for each of 11 classes (AG, BG, CG, AB, BC, CA, ABG, BCG, CAG, ABC, NONE), drawing for every run a fault location of 1--19~km, a fault resistance $R_f$ of 0.01--500~$\Omega$ (log-uniform), a load of $\pm$30\% of nominal and a random fault time within one cycle. Each run keeps one cycle before and two cycles after inception (1000 samples $\times$ 6 channels).
+\textbf{Cleaning and formatting} (\texttt{fault\_detection.py}). (1)~Signals are converted to per-unit (22.5~kV peak phase voltage, 154~A peak load current). (2)~Runs are split 70/15/15 \emph{by simulation}, stratified by class, so windows from one run never appear in two splits. (3)~Each run is cut into one-cycle windows (333 samples, step 21). Windows ending before inception are labelled NONE; windows with at least 1/8 cycle after inception get the fault type; the few in between are dropped as ambiguous. (4)~NONE windows are subsampled so all 11 classes are balanced (Table~\ref{tab:data}). (5)~White Gaussian noise at a random 20--40~dB SNR is added to every training window on the fly; testing uses fixed levels (clean, 40, 30, 20~dB). Figure~\ref{fig:data} shows a cleaned training sample.
+\textbf{Never-seen test data.} A second feeder (30~km line, 3.5~MW, 1.5~Mvar load; 550 runs, 50 per class, different seed) and 300 arcing HIFs (\texttt{arc\_data\_gen.m}, Section~\ref{sec:new}) are used only for testing. \textbf{Challenges.} The first line parameters gave a wave speed above the speed of light (fixed by raising $C_1$), and the 1/8-cycle labelling rule was needed because windows with only a few post-fault samples cannot be separated even in principle.
+
+\begin{figure}[htbp]
+  \begin{minipage}[c]{0.5\linewidth}\centering
+    \includegraphics[width=\linewidth]{figures/example_window.png}
+    \captionof{figure}{One training window (AG fault) without and with 25~dB noise; the dashed line is inception.}
+    \label{fig:data}
+  \end{minipage}\hfill
+  \begin{minipage}[c]{0.47\linewidth}\centering\footnotesize
+    \captionof{table}{Cleaned datasets: simulation runs and one-cycle windows. The new feeder and the arcing HIFs are used only for testing.}
+    \label{tab:data}
+    \setlength{\tabcolsep}{3.2pt}
+    \begin{tabular}{lccc}
+      \toprule
+      Set & Runs & Windows per class & Total \\
+      \midrule
+      Train       & 2,310 & 6,300 & 69,300 \\
+      Validation  & 495   & 1,350 & 14,850 \\
+      Test        & 495   & 1,350 & 14,850 \\
+      New feeder  & 550   & 1,500 & 16,500 \\
+      Arcing HIFs & 300   & 2,400$^*$ & 7,455 \\
+      \bottomrule
+    \end{tabular}\\[2pt]
+    {\scriptsize $^*$AG, BG and CG only, plus 255 pre-fault NONE windows.}
+  \end{minipage}
+\end{figure}
+
+% =====================================================================
+\sect{Architecture}
+\textbf{1-D CNN (primary model).} The 1-D CNN (Figure~\ref{fig:models}b, 393,963 parameters) takes the $6 \times 333$ window. Phase currents range from about 0.5 to 35~pu, so inputs are first compressed with $\mathrm{sign}(x)\log(1+|x|)$, which keeps small high-resistance changes visible. Three blocks of Conv1d, batch norm, ReLU and max pooling (32, 64, 128 filters) are followed by a 64-unit fully connected layer with dropout 0.3 and an 11-way output.
+\textbf{MLP (comparison).} An MLP (Figure~\ref{fig:models}c, 546,059 parameters) gets the same compressed window flattened to 1,998 values, followed by fully connected layers of 256 and 128 units (ReLU, dropout 0.3). It has more parameters than the CNN but no notion of which samples are neighbours in time, so it tests whether convolution matters.
+\textbf{Training.} Both are trained with cross-entropy and Adam (learning rate $10^{-3}$, weight decay $10^{-4}$, batch 256) for 15 epochs, with fresh random noise each batch; the epoch with the best validation accuracy is kept (CNN: epoch 15, 99.9\%; MLP: 98.7\%). Validation accuracy tracks or exceeds training accuracy (dropout and noise are only active in training), so there is no sign of overfitting.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.6\linewidth]{figures/model_diagrams.png}
+  \caption{(a) Baseline relay logic. (b) Primary 1-D CNN. (c) MLP comparison model.}
+  \label{fig:models}
+\end{figure}
+
+% =====================================================================
+\sect{Baseline Model}\label{sec:base}
+The baseline is the logic a conventional relay uses (Figure~\ref{fig:models}a): a phase is faulted if its RMS current over the last $H$ samples exceeds a pickup level, and ground is involved if the residual current $3I_0 = I_a + I_b + I_c$ exceeds a ground threshold; the combination maps to a fault type (one phase alone is treated as a ground fault). Its three settings are tuned by grid search on 20{,}000 noisy training windows, giving $H = 167$ samples (8.3~ms), pickup $= 1.00$~pu (154~A) and ground threshold $= 1.059$~pu (163~A). It needs no learning and is easy to implement. \textbf{Results.} It fails where expected (Table~\ref{tab:results}): as $R_f$ grows the fault current falls below the pickup, so above 250~$\Omega$ it detects only 31.5\% of fault windows; and because $3I_0$ stays small for high-resistance double-line-to-ground faults, it labels 12--13\% of BCG and CAG windows as BC or CA. \textbf{Challenge:} a single pickup cannot sit both above the heaviest load current (0.92~pu RMS) and below high-resistance fault currents.
+
+% =====================================================================
+\sect{Quantitative Results}
+Besides 11-class accuracy, I report missed faults (a fault left energised) and false alarms (an unnecessary outage) separately, since their costs differ, and accuracy versus $R_f$, which isolates HIFs. At 30~dB the CNN reaches 99.9\% test accuracy versus 98.6\% for the MLP and 91.4\% for the relay, misses $<$0.1\% of fault windows (MLP: 0.4\%, relay: 5.1\%), and stays at 99.8\% at 20~dB, where noise pushes the relay's measurements across its thresholds and it drops to 82.0\% (Table~\ref{tab:results}); no model raises a false alarm. The gap is largest for high-impedance faults: above 250~$\Omega$ the CNN identifies the fault type in 99.4\% of windows versus 89.7\% for the MLP and 18.6\% for the relay (Figure~\ref{fig:quant}a).
+
+\begin{table}[htbp]
+  \centering\small
+  \setlength{\tabcolsep}{3.2pt}
+  \caption{Test results (window level, \%). Missed = fault windows called NONE; false alarm = NONE windows called a fault.}
+  \label{tab:results}
+  \begin{tabular}{l ccc ccc ccc}
+    \toprule
+     & \multicolumn{3}{c}{1-D CNN} & \multicolumn{3}{c}{MLP} & \multicolumn{3}{c}{Relay baseline} \\
+    \cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}
+    Test set & Acc. & Missed & False al. & Acc. & Missed & False al. & Acc. & Missed & False al. \\
+    \midrule
+    Clean & 99.9 & $<$0.1 & 0.0 & 98.7 & 0.4 & 0.0 & 91.4 & 5.1 & 0.0 \\
+    40 dB & 99.9 & $<$0.1 & 0.0 & 98.6 & 0.4 & 0.0 & 91.4 & 5.1 & 0.0 \\
+    30 dB & 99.9 & $<$0.1 & 0.0 & 98.6 & 0.4 & 0.0 & 91.4 & 5.1 & 0.0 \\
+    20 dB & 99.8 & $<$0.1 & 0.0 & 98.6 & 0.4 & 0.0 & 82.0 & 4.9 & 0.0 \\
+    \midrule
+    New feeder, 30 dB  & 98.7 & 1.1  & 0.0 & 97.5 & 1.3  & 0.0 & 83.5 & 12.7 & 0.0 \\
+    Arcing HIFs, 30 dB & 72.7 & 28.1 & 0.0 & 60.8 & 40.3 & 0.0 & 24.4 & 78.3 & 0.0 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.88\linewidth]{figures/final_comparison.png}
+  \caption{(a) Fault-type accuracy vs.\ fault resistance on the test set. (b) Accuracy on the test set and the new feeder, and fraction of arcing-fault windows detected. (c) Arcing-fault windows detected vs.\ arc current. All at 30~dB.}
+  \label{fig:quant}
+\end{figure}
+
+% =====================================================================
+\sect{Qualitative Results}
+Figure~\ref{fig:qual} shows three windows chosen by a fixed rule. (a)~is the middle example of all test windows with $R_f > 100~\Omega$ that the relay misses and the CNN gets right: the fault changes the phase currents slightly, under the relay pickup, but the CNN classifies the fault correctly based on the change in waveform shape. (b)~is the arc closest to the median arc current among arcs the CNN catches and the relay misses, and (c)~is the weakest arc the CNN misses, where the current is barely visible under the noise. The CNN's few remaining test mistakes (14 of 14,850 windows at 30~dB, two of them missed faults) are between closely related classes (BC$\rightarrow$BCG (3), BG$\rightarrow$BCG (3), ABG$\rightarrow$AB (2)), such as whether ground is involved.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.88\linewidth]{figures/qualitative_final.png}
+  \caption{Phase currents and $3I_0$ for three 30~dB windows, with each model's prediction; dashed line = inception. (a) Resistive high-impedance test fault. (b) Typical arcing fault. (c) Weakest arcing fault the CNN misses.}
+  \label{fig:qual}
+\end{figure}
+
+% =====================================================================
+\sect{Evaluation on New Data}\label{sec:new}
+Both sets were generated with their own random seeds, and neither was used for training, model selection or tuning the relay in Table~\ref{tab:results}.
+\textbf{A different feeder.} On the 30~km feeder (Section~\ref{sec:data}), where line impedance, load current and power factor all differ, the CNN scores 98.7\% and misses 1.1\% of faults, versus 97.5\%/1.3\% for the MLP and 83.5\%/12.7\% for the relay (Table~\ref{tab:results}). No model is re-tuned for this feeder: the relay keeps its 20~km thresholds, as the CNN keeps its weights. A utility would re-set the relay per feeder: re-tuned on half of the 30~km runs, it lowers its pickup to 108~A (just above this feeder's heaviest load) and scores 90.0\% on the other half (vs.\ 84.3\% before), against 98.5\% for the CNN on the same half without any retraining.
+\textbf{Arcing faults.} \texttt{arc\_data\_gen.m} replaces the fault resistor with the two-diode arc model \citep{emanuel1990}: its two diode branches conduct only when $v > V_p$ (through $R_p$) or $v < -V_n$ (through $R_n$), giving the zero-current gaps around zero crossings and the unequal half-cycles of a real arc. On the training feeder, 300 single-phase arcs are simulated with $V_p$ at 10--50\% of the peak voltage, $R_p$ = 100--1000~$\Omega$ (log-uniform), and $V_n$, $R_n$ within $\pm$20\% of $V_p$, $R_p$. Arc currents span 6--122~A RMS (median 25~A); 172 arcs are weaker than the weakest single-phase training fault (28~A). Because an arc strikes only once the voltage passes $V_p$, a window is scored as a fault only if at least half a cycle of it follows inception. At 30~dB the CNN detects 71.9\% of arcing-fault windows and names the right phase in 71.8\%, against 59.7\%/59.5\% for the MLP and 21.7\%/21.7\% for the relay. For arcs at least as strong as the weakest training fault the CNN detects 100.0\%, but for weaker arcs only 51.0\% (Figure~\ref{fig:quant}c).
+
+% =====================================================================
+\sect{Discussion}
+\textbf{Performance.} On resistive faults the CNN is near-perfect up to 500~$\Omega$, barely affected by 20~dB noise, and loses about one point on an unseen feeder. The relay shows why the task is hard: besides its pickup problem (Section~\ref{sec:base}), its tuned ground threshold ended at 163~A, above every arc current, because at 30~dB noise alone gives phase-to-phase faults an apparent $3I_0$ of up to about 100~A (median 41~A); a 30~A threshold would label 60\% of them as ground faults. The CNN avoids this trade-off by using waveform shape and phase relationships, not magnitudes alone.
+\textbf{CNN vs.\ MLP.} The MLP has about 40\% more parameters, yet it is worse on high-resistance faults (89.7\% vs.\ 99.4\% above 250~$\Omega$), on the new feeder and on arcs. A fault can start anywhere in the window; the CNN's shared filters detect a local pattern at any position, while the MLP must learn every position separately, so it generalizes worse to inputs unlike its training data; \citet{fan2019cnn} saw the same gap for HIF detection.
+\textbf{Arcing faults.} The most surprising result is how well the CNN, never shown an arc, handles them: it detects every arcing window within its training current range, almost always with the right phase, and between 20 and 40~A it detects 99.2\% of arcing windows where the relay detects 12.3\%; it learned ``extra current in one phase'', not ``a sinusoidal resistive fault''. It cannot extrapolate, though: detection falls steeply below the weakest training fault (almost zero below 10~A), and most arcs in the set are that weak. This is the failure mode \citet{rai2021cae} warn about; the fix is in the data (arcs and lower currents in training), not the architecture.
+\textbf{What I learned.} Accuracy on data from the training simulator says little on its own: the unseen sets showed what transfers and where the model stops working. Splitting by run, not by window, was essential to avoid leakage.
+\textbf{Difficulty.} With no public dataset of labelled relay waveforms, the whole pipeline (Simulink feeder and arc model, over 4,000 simulations, windowing, a tuned baseline and two networks) was built from scratch, for 11 classes that require phase selection.
+\textbf{Limitations and future work.} The data is simulated radial feeders with balanced loads; arc parameters are constant within a run, unlike real arcs; there are no inverter-based resources or non-fault events such as capacitor switching; and the baseline uses one ground threshold to both type and detect faults, whereas real relays add a separate, time-delayed sensitive ground element that could catch more arcs. Next steps are training on many feeders and on arcs, adding non-fault disturbances, and testing on real recordings such as VeHIF \citep{vehif}.
+
+% =====================================================================
+\sect{Ethical Considerations}
+Both kinds of error can harm people. A missed HIF leaves a live conductor on the ground that can electrocute someone or start a fire, and a false trip cuts power to homes, including people who rely on medical equipment. The model was trained only on simulated data from one feeder, and it fails silently on faults weaker than any it saw (Section~\ref{sec:new}). It should therefore not replace conventional protection: it should only add an alarm alongside the existing relays, after being validated on real field data, with engineers able to see why it raised an alarm and with clear responsibility for its decisions.
+
+\bibliography{references}
+\bibliographystyle{iclr2019_conference}
+
+\end{document}
